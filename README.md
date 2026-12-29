@@ -43,6 +43,16 @@ AI-powered travel assistant that answers travel questions from real trip data. B
 - **Grounded answers:** prompt format, no model call when no trips match, the system instruction is sent with every model call, and model errors are passed to the caller
 - The Gemini call is replaced with a fake in tests, so the suite runs offline, costs nothing, and never calls the real API
 
+## Architecture
+
+![TravelJoy AI system design: a CLI question goes to keyword retrieval over trip documents, matching trips are sent to Gemini, and the grounded answer is printed](docs/architecture-live.svg)
+
+- **Index:** built from `data/trips_clean.csv` on the first question and reused until the program exits.
+- **Fallback:** timeouts and error codes 429, 500, 503, and 504 move on to the fallback model.
+- **No match:** the CLI prints a hint and Gemini is never called.
+
+`src/structured_demo.py` is a separate entry point that uses the same Gemini client without retrieval.
+
 ## Tech Stack
 - **Language:** Python
 - **Data:** Pandas, NumPy, Jupyter
@@ -57,6 +67,7 @@ AI-powered travel assistant that answers travel questions from real trip data. B
 ```
 traveljoy-ai/
 ├── data/                  # raw and cleaned datasets
+├── docs/                  # architecture diagram
 ├── notebooks/             # exploratory analysis
 ├── src/
 │   ├── llm.py             # Gemini client: timeout + model fallback
