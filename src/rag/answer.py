@@ -1,6 +1,6 @@
 """Answer travel questions using retrieved trip documents (RAG).
 
-Retrieves the trips most relevant to a question, sends them to Gemini as
+Retrieves the trips closest in meaning to a question, sends them to Gemini as
 context, and returns the model's answer with the IDs of the trips it was
 given. If no trips match, no model call is made.
 
@@ -14,8 +14,9 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from src.llm import generate_text
-from src.rag.ingest import Document, load_documents
-from src.rag.retrieve import DEFAULT_TOP_K, KeywordRetriever
+from src.rag.index import get_collection
+from src.rag.ingest import Document
+from src.rag.retrieve import DEFAULT_TOP_K, ChromaRetriever
 
 NO_MATCH_MESSAGE = (
     "I couldn't find any trips in the dataset that match your question. "
@@ -39,9 +40,9 @@ class Answer:
 
 
 @lru_cache(maxsize=1)
-def _default_retriever() -> KeywordRetriever:
-    """Return a retriever over all trips, built once per process."""
-    return KeywordRetriever(load_documents())
+def _default_retriever() -> ChromaRetriever:
+    """Return a retriever over the trip index, opened once per process."""
+    return ChromaRetriever(get_collection())
 
 
 def build_prompt(question: str, documents: list[Document]) -> str:

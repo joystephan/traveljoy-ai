@@ -13,16 +13,15 @@ import argparse
 import logging
 
 from src.rag.answer import answer_question
-from src.rag.retrieve import DEFAULT_TOP_K
+from src.rag.retrieve import DEFAULT_TOP_K, EmptyIndexError
 
 EXIT_COMMANDS = {"quit", "exit"}
 INPUT_PROMPT = "\nAsk a travel question (or 'quit'): "
 UNAVAILABLE_MESSAGE = (
     "Sorry, the AI service is unavailable right now. Please try again in a moment."
 )
-# Keyword retrieval needs words found in the data, so examples name a city,
-# country, month, or accommodation type.
 EXAMPLE_QUESTIONS = (
+    "Suggest a cheap beach holiday.",
     "Which London trip had the lowest total cost?",
     "Recommend a resort trip in Thailand.",
     "What hotel trips started in May?",
@@ -86,9 +85,13 @@ def run(top_k: int = DEFAULT_TOP_K) -> None:
         try:
             answer = answer_question(question, top_k=top_k)
         except RuntimeError:
-            # Raised by src.llm when every configured model failed.
+            # Raised by src.llm when the embedding or text models are unavailable.
             print(UNAVAILABLE_MESSAGE)
             continue
+        except EmptyIndexError as e:
+            # No question can be answered until the index is built.
+            print(e)
+            break
 
         print(f"\n{answer.text}")
         if answer.source_ids:

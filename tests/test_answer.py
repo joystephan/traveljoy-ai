@@ -1,6 +1,7 @@
 """Tests for src.rag.answer: prompt building, the no-match guard, and model call wiring.
 
-The Gemini call is replaced with a fake, so these tests never reach the real API.
+The Gemini call is replaced with a fake and trips are retrieved by keyword, so these
+tests never reach the real API.
 """
 
 import pytest
@@ -13,8 +14,8 @@ from src.rag.answer import (
     answer_question,
     build_prompt,
 )
-from src.rag.ingest import Document
-from src.rag.retrieve import DEFAULT_TOP_K
+from src.rag.ingest import Document, load_documents
+from src.rag.retrieve import DEFAULT_TOP_K, KeywordRetriever
 
 MATCHING_QUESTION = "hotel trip to London in May"
 FAKE_REPLY = "  Trip-1 fits best [trip-1].  \n"
@@ -35,6 +36,13 @@ def llm_calls(monkeypatch):
     # answer.py imports generate_text by name, so it must be replaced in that module.
     monkeypatch.setattr(answer, "generate_text", fake_generate_text)
     return calls
+
+
+@pytest.fixture(autouse=True)
+def offline_retriever(monkeypatch):
+    """Retrieve by keyword, because ChromaRetriever embeds each query with Gemini."""
+    retriever = KeywordRetriever(load_documents())
+    monkeypatch.setattr(answer, "_default_retriever", lambda: retriever)
 
 
 def test_build_prompt_tags_each_trip_with_its_id():
