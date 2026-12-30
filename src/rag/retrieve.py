@@ -1,12 +1,14 @@
-"""Keyword retrieval over trip documents.
+"""Retrieval over trip documents, by meaning or by keyword.
 
-Ranks documents by the query terms they share, weighting rare terms
-(e.g. a city name) above common ones (e.g. "trip") using inverse document
-frequency. This is a baseline for embedding search with a vector store;
-the search() interface is designed to stay the same.
+ChromaRetriever finds trips whose embeddings are closest to the query, so it
+matches meaning rather than exact words. KeywordRetriever is the baseline: it
+ranks trips by shared query terms, weighting rare terms (e.g. a city name)
+above common ones (e.g. "trip"), and needs no API key or index.
+
+Both have the same search() interface, so either can be used by callers.
 
 Usage:
-    python -m src.rag.retrieve "hotel trip to London in May"
+    python -m src.rag.retrieve "cheap beach holiday"
 """
 
 import math
@@ -14,10 +16,61 @@ import re
 import sys
 from collections import Counter
 
+import chromadb
+
+from src.llm import embed_texts
+from src.rag.index import get_collection
 from src.rag.ingest import Document, load_documents
 
 DEFAULT_TOP_K = 5
 TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
+
+# Chroma always returns the nearest trips, however unrelated. Measured on eight
+# sample questions with gemini-embedding-001: the top five matches were at most
+# 0.365 away for travel questions and at least 0.398 away for unrelated ones.
+MAX_DISTANCE = 0.38
+
+
+class EmptyIndexError(Exception):
+    """Raised when the vector database contains no trips."""
+
+
+class ChromaRetriever:
+    """Rank documents by how close their meaning is to the query."""
+
+    def __init__(
+        self, collection: chromadb.Collection, max_distance: float = MAX_DISTANCE
+    ):
+        if collection.count() == 0:
+            raise EmptyIndexError(
+                "The trip index is empty. Build it with: python -m src.rag.index"
+            )
+        self._collection = collection
+        self._max_distance = max_distance
+
+    def search(self, query: str, top_k: int = DEFAULT_TOP_K) -> list[Document]:
+        """Return up to top_k documents closest in meaning to the query, best first.
+
+        Documents further than max_distance from the query are not returned.
+        """
+        if not query.strip():
+            return []
+        result = self._collection.query(
+            query_embeddings=embed_texts([query], "RETRIEVAL_QUERY"),
+            n_results=top_k,
+        )
+        # Chroma returns one list per query; only one query is sent.
+        matches = zip(
+            result["ids"][0],
+            result["documents"][0],
+            result["metadatas"][0],
+            result["distances"][0],
+        )
+        return [
+            Document(id=id_, text=text, metadata=dict(metadata))
+            for id_, text, metadata, distance in matches
+            if distance <= self._max_distance
+        ]
 
 
 def tokenize(text: str) -> set[str]:
@@ -57,10 +110,14 @@ class KeywordRetriever:
 
 
 if __name__ == "__main__":
-    query = " ".join(sys.argv[1:]) or "hotel trip to London in May"
-    retriever = KeywordRetriever(load_documents())
-    results = retriever.search(query)
+    query = " ".join(sys.argv[1:]) or "cheap beach holiday"
     print(f"Query: {query}")
-    print(f"Found {len(results)} matching trips.\n")
-    for document in results:
-        print(f"{document.id}: {document.text}")
+    retrievers = {
+        "Keyword search": KeywordRetriever(load_documents()),
+        "Semantic search": ChromaRetriever(get_collection()),
+    }
+    for name, retriever in retrievers.items():
+        results = retriever.search(query)
+        print(f"\n{name}: {len(results)} matching trips")
+        for document in results:
+            print(f"  {document.id}: {document.text}")
