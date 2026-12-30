@@ -9,3 +9,5 @@ __pycache__/
 .DS_Store
 # VS Code personal settings
 .vscode/
+# Chroma vector database: rebuilt from the dataset
+.chroma/

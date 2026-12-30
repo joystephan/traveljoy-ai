@@ -8,3 +8,5 @@ pydantic==2.14.3       # JSON schemas + validation
 python-dotenv==1.2.4   # loads API keys from .env
 pytest==9.2.0          # test runner
 ruff==0.17.6           # linter and formatter
+chromadb==1.5.9        # vector database
+bcrypt==5.0.0          # used by chromadb; newer versions lack Intel Mac builds
