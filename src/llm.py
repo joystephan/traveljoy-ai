@@ -1,17 +1,18 @@
 """Gemini client for TravelJoy AI.
 
-Provides text and structured (Pydantic) generation with model fallback.
+Provides text and structured (Pydantic) generation with model fallback, and
+text embeddings for semantic search.
 Every request has a timeout, so a slow or unresponsive model falls through
 to the next configured model instead of blocking the caller.
 
 Usage:
-    from src.llm import generate_text, generate_structured
+    from src.llm import embed_texts, generate_text, generate_structured
 """
 
 import logging
 import os
 from functools import lru_cache
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 import httpx2
 from dotenv import load_dotenv
@@ -27,6 +28,7 @@ REQUEST_TIMEOUT_MS = 30_000
 TRANSIENT_ERROR_CODES = (429, 500, 503, 504)
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
+EmbeddingTask = Literal["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"]
 
 
 @lru_cache(maxsize=1)
@@ -99,3 +101,35 @@ def generate_structured(prompt: str, schema: type[SchemaT]) -> SchemaT:
             "Model response did not match the expected schema."
         )
     return response.parsed
+
+
+def embed_texts(texts: list[str], task_type: EmbeddingTask) -> list[list[float]]:
+    """Return one embedding vector per text, in the same order.
+
+    Use RETRIEVAL_DOCUMENT for texts to store and RETRIEVAL_QUERY for search
+    queries. Raises RuntimeError if the embedding model is unavailable.
+    """
+    model = os.getenv("GEMINI_EMBEDDING_MODEL")
+    if not model:
+        raise RuntimeError(
+            "No embedding model configured. Set GEMINI_EMBEDDING_MODEL in .env."
+        )
+    # No fallback model: vectors from different models are not comparable, so
+    # mixing them would silently break search.
+    try:
+        response = _get_client().models.embed_content(
+            model=model,
+            contents=texts,
+            config=types.EmbedContentConfig(task_type=task_type),
+        )
+    except errors.APIError as e:
+        if e.code not in TRANSIENT_ERROR_CODES:
+            raise
+        raise RuntimeError(f"Embedding model unavailable ({e.code}).") from e
+    except httpx2.TimeoutException as e:
+        raise RuntimeError("Embedding model timed out.") from e
+
+    embeddings = response.embeddings or []
+    if len(embeddings) != len(texts):
+        raise RuntimeError("Embedding count does not match the number of texts.")
+    return [embedding.values for embedding in embeddings]
