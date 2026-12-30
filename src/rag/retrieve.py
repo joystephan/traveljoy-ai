@@ -1,7 +1,8 @@
 """Retrieval over trip documents, by meaning or by keyword.
 
 ChromaRetriever finds trips whose embeddings are closest to the query, so it
-matches meaning rather than exact words. KeywordRetriever is the baseline: it
+matches meaning rather than exact words. When a query names a month, only trips
+starting in that month are considered. KeywordRetriever is the baseline: it
 ranks trips by shared query terms, weighting rare terms (e.g. a city name)
 above common ones (e.g. "trip"), and needs no API key or index.
 
@@ -11,6 +12,7 @@ Usage:
     python -m src.rag.retrieve "cheap beach holiday"
 """
 
+import calendar
 import math
 import re
 import sys
@@ -30,9 +32,25 @@ TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
 # 0.365 away for travel questions and at least 0.398 away for unrelated ones.
 MAX_DISTANCE = 0.38
 
+# Embeddings barely separate one month from another, so a month is matched exactly
+# instead. Only phrases like "in May" count, because "may" is also a verb, and
+# ranges like "in May or June" are left to semantic search.
+MONTH_PATTERN = re.compile(
+    r"(?<!not )\b(?:in|during|for)\s+(?:early\s+|mid\s+|late\s+)?"
+    rf"({'|'.join(calendar.month_name[1:])})\b"
+    r"(?!\s*(?:-|(?:to|or|and|until)\b))",
+    re.IGNORECASE,
+)
+
 
 class EmptyIndexError(Exception):
     """Raised when the vector database contains no trips."""
+
+
+def find_month(query: str) -> str | None:
+    """Return the month the query asks for, e.g. "May", or None if there isn't one."""
+    match = MONTH_PATTERN.search(query)
+    return match.group(1).capitalize() if match else None
 
 
 class ChromaRetriever:
@@ -51,13 +69,16 @@ class ChromaRetriever:
     def search(self, query: str, top_k: int = DEFAULT_TOP_K) -> list[Document]:
         """Return up to top_k documents closest in meaning to the query, best first.
 
+        If the query names a month, only trips starting in it are returned.
         Documents further than max_distance from the query are not returned.
         """
         if not query.strip():
             return []
+        month = find_month(query)
         result = self._collection.query(
             query_embeddings=embed_texts([query], "RETRIEVAL_QUERY"),
             n_results=top_k,
+            where={"month": month} if month else None,
         )
         # Chroma returns one list per query; only one query is sent.
         matches = zip(
