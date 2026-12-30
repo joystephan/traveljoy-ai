@@ -2,10 +2,10 @@
 
 AI-powered travel assistant that answers travel questions from real trip data. Built in layers: data analysis → RAG → agents → deployment.
 
-![TravelJoy AI system design: a CLI question goes to keyword retrieval over trip documents, matching trips are sent to Gemini, and the grounded answer is printed](docs/architecture-live.svg)
+![TravelJoy AI system design: trip documents are embedded once with Gemini and stored in a Chroma index on disk. Each CLI question is embedded, matched to trips by meaning with an optional month filter, and trips that are too far away are dropped. The remaining trips go to a primary Gemini model with a fallback, and the grounded answer is printed. Separate exits cover an empty index, no matching trips, and Gemini being unavailable.](docs/architecture-live.svg)
 
 - **Index:** built once from `data/trips_clean.csv` and stored on disk in `.chroma/`, so each question only needs its own embedding.
-- **Fallback:** for answers, timeouts and error codes 429, 500, 503, and 504 move on to the fallback model. Embeddings have no fallback, because vectors from different models can't be compared.
+- **Fallback:** for answers, timeouts, lost connections, and error codes 429, 500, 503, and 504 move on to the fallback model. Embeddings have no fallback, because vectors from different models can't be compared.
 - **No match:** the CLI prints a hint and no answer is generated.
 
 `src/structured_demo.py` is a separate entry point that uses the same Gemini client without retrieval.
@@ -55,7 +55,7 @@ AI-powered travel assistant that answers travel questions from real trip data. B
 - Logs model fallback events from the project's Gemini client while keeping third-party libraries at warning level
 
 ### ✅ Automated tests
-- 46 pytest tests covering document ingestion, embeddings, the vector index, retrieval, and grounded answers
+- 48 pytest tests covering document ingestion, embeddings, the vector index, retrieval, and grounded answers
 - **Privacy checks:** identity columns are dropped, and no traveler name or nationality appears in any document's text
 - **Data handling:** no missing values in document text or metadata; trips with missing transport or no city are described without guessed values
 - **Embeddings:** vectors keep the order of the texts, incomplete responses are rejected, and only transient errors are reported as "unavailable"
