@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+import httpx2
 import pytest
 from google.genai import errors
 
@@ -71,4 +72,15 @@ def test_only_transient_errors_become_runtime_errors(
 
     use_fake_client(embed_content)
     with pytest.raises(expected_error):
+        llm.embed_texts(["text"], "RETRIEVAL_QUERY")
+
+
+@pytest.mark.parametrize("error", [httpx2.ConnectError, httpx2.ReadTimeout])
+def test_connection_problems_become_runtime_errors(use_fake_client, error):
+    # main.py only shows its friendly message for RuntimeError.
+    def embed_content(**request):
+        raise error("failed")
+
+    use_fake_client(embed_content)
+    with pytest.raises(RuntimeError, match="unreachable"):
         llm.embed_texts(["text"], "RETRIEVAL_QUERY")

@@ -67,13 +67,11 @@ def _generate(
             if e.code not in TRANSIENT_ERROR_CODES:
                 raise
             logger.warning("%s unavailable (%s), trying next model", model, e.code)
-        except httpx2.TimeoutException:
-            # google-genai uses httpx2, whose timeouts are neither APIError
-            # nor httpx.TimeoutException.
+        except httpx2.TransportError as e:
+            # Covers timeouts and lost connections. google-genai uses httpx2,
+            # whose errors are neither APIError nor httpx errors.
             logger.warning(
-                "%s timed out after %d s, trying next model",
-                model,
-                REQUEST_TIMEOUT_MS // 1000,
+                "%s unreachable (%s), trying next model", model, type(e).__name__
             )
     raise RuntimeError("All configured models are unavailable. Try again later.")
 
@@ -126,8 +124,8 @@ def embed_texts(texts: list[str], task_type: EmbeddingTask) -> list[list[float]]
         if e.code not in TRANSIENT_ERROR_CODES:
             raise
         raise RuntimeError(f"Embedding model unavailable ({e.code}).") from e
-    except httpx2.TimeoutException as e:
-        raise RuntimeError("Embedding model timed out.") from e
+    except httpx2.TransportError as e:
+        raise RuntimeError("Embedding model unreachable.") from e
 
     embeddings = response.embeddings or []
     if len(embeddings) != len(texts):
