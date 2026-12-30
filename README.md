@@ -4,9 +4,9 @@ AI-powered travel assistant that answers travel questions from real trip data. B
 
 ![TravelJoy AI system design: a CLI question goes to keyword retrieval over trip documents, matching trips are sent to Gemini, and the grounded answer is printed](docs/architecture-live.svg)
 
-- **Index:** built from `data/trips_clean.csv` on the first question and reused until the program exits.
-- **Fallback:** timeouts and error codes 429, 500, 503, and 504 move on to the fallback model.
-- **No match:** the CLI prints a hint and Gemini is never called.
+- **Index:** built once from `data/trips_clean.csv` and stored on disk in `.chroma/`, so each question only needs its own embedding.
+- **Fallback:** for answers, timeouts and error codes 429, 500, 503, and 504 move on to the fallback model. Embeddings have no fallback, because vectors from different models can't be compared.
+- **No match:** the CLI prints a hint and no answer is generated.
 
 `src/structured_demo.py` is a separate entry point that uses the same Gemini client without retrieval.
 
@@ -22,43 +22,56 @@ AI-powered travel assistant that answers travel questions from real trip data. B
 - Structured outputs (Gemini) using Pydantic: the LLM returns a validated `TripRecommendation` object (city, country, best month, budget, travel style, reasons) instead of free text
 
 ### ✅ Gemini client
-- Shared client (`src/llm.py`) used by every feature: `generate_text()` and `generate_structured()`
-- Automatic model fallback on transient errors (429, 500, 503, 504)
-- 30-second request timeout, so a slow or unresponsive model falls through to the fallback
+- Shared client (`src/llm.py`) used by every feature: `generate_text()`, `generate_structured()`, and `embed_texts()`
+- Automatic model fallback for text and structured generation on transient errors (429, 500, 503, 504)
+- 30-second request timeout, so a slow or unresponsive model cannot block the program indefinitely
 - Model names configured in `.env`, never hardcoded; the API key is loaded from `.env` and never included in prompts or in the project's log messages
 
-### 🚧 RAG pipeline (in progress)
+### ✅ RAG pipeline
 - **Document ingestion:** converts each trip into a document with natural-language text for retrieval and structured metadata for filtering
 - **Privacy by design:** traveler names, gender, and nationality are excluded and age is generalized to an age group (e.g. "30s") before any text reaches an LLM; names and nationalities verified absent from all 137 documents
-- **Keyword retrieval:** ranks trips by shared terms weighted by inverse document frequency (IDF), so rare terms like a city name outweigh common ones
-- **Grounded answers:** retrieved trips are sent to Gemini as context; the model is instructed to cite trip IDs (e.g. `[trip-89]`) and to say so when the data can't answer; no model call is made when no trips match
+- **Vector index:** embeds every trip with Gemini and stores the vectors in a Chroma database on disk; re-running updates trips instead of duplicating them
+- **Semantic retrieval:** finds trips by meaning, so "cheap beach holiday" returns trips to Bali and Phuket although no document contains the word "beach"
+- **Month filter:** when a question names a month (e.g. "in May"), only trips starting in that month are searched
+- **Distance cutoff:** trips too far in meaning from the question are dropped, so unrelated questions return no match
+- **Keyword retrieval (baseline):** ranks trips by shared terms weighted by inverse document frequency (IDF), so rare terms like a city name outweigh common ones
+- **Grounded answers:** retrieved trips are sent to Gemini as context; the model is instructed to cite trip IDs (e.g. `[trip-89]`) and to say so when the data can't answer; no answer is generated when no trips match
 - Missing source fields handled explicitly and never guessed
 - Dataset path resolved from the module's location, so ingestion works from any working directory
 - Document shape mirrors LangChain and Chroma (`id`, `text`, `metadata`)
+
+**Known limitations**
+- Answers use only the closest trips (5 by default), so questions about the whole dataset, such as "list every trip to Japan", get a partial answer
+- Exact conditions other than a single month, such as a price limit or a range of months, are matched by meaning and can be missed
+- The distance cutoff was chosen from eight sample questions and is specific to `gemini-embedding-001`
 
 ### ✅ Command-line interface
 - Interactive question loop (`main.py`): prints each grounded answer followed by the IDs of the trips retrieved for it
 - Shows example questions on startup
 - `--top-k` option sets how many trips are retrieved per question (default: 5)
 - Exits cleanly on `quit`, `exit`, an empty line, or Ctrl+C
-- Shows a friendly message instead of a traceback when every configured model is unavailable, and keeps the session running
+- Shows a friendly message instead of a traceback when Gemini is unavailable, and keeps the session running
+- Explains how to build the index if it's missing
 - Logs model fallback events from the project's Gemini client while keeping third-party libraries at warning level
 
 ### ✅ Automated tests
-- 28 pytest tests covering document ingestion, retrieval, and grounded answers
+- 46 pytest tests covering document ingestion, embeddings, the vector index, retrieval, and grounded answers
 - **Privacy checks:** identity columns are dropped, and no traveler name or nationality appears in any document's text
 - **Data handling:** no missing values in document text or metadata; trips with missing transport or no city are described without guessed values
-- **Retrieval:** IDF ranking order, case-insensitive matching, the top-k limit, and empty results when no trip matches
-- **Grounded answers:** prompt format, no model call when no trips match, the system instruction is sent with every model call, and model errors are passed to the caller
-- The Gemini call is replaced with a fake in tests, so the suite runs offline, costs nothing, and never calls the real API
+- **Embeddings:** vectors keep the order of the texts, incomplete responses are rejected, and only transient errors are reported as "unavailable"
+- **Semantic search:** no duplicates after indexing twice, closest trips first, distant trips dropped, and the month filter
+- **Keyword retrieval:** IDF ranking order, case-insensitive matching, the top-k limit, and empty results when no trip matches
+- **Grounded answers:** prompt format, no text generation when no trips match, the system instruction is sent with every model call, and model errors are passed to the caller
+- Gemini calls are replaced with fakes and the vector index uses a temporary database, so the suite runs offline, costs nothing, and never calls the real API
 
 
 
 ## Tech Stack
 - **Language:** Python
 - **Data:** Pandas, NumPy, Jupyter
-- **LLM:** Google Gemini via `google-genai`
-- **Retrieval:** keyword search with IDF weighting (pure Python)
+- **LLM and embeddings:** Google Gemini via `google-genai`
+- **Vector database:** Chroma
+- **Retrieval:** semantic search with a month filter; keyword search with IDF weighting (pure Python) as a baseline
 - **Validation:** Pydantic
 - **Config:** python-dotenv
 - **Testing:** pytest
@@ -71,15 +84,18 @@ traveljoy-ai/
 ├── docs/                  # architecture diagram
 ├── notebooks/             # exploratory analysis
 ├── src/
-│   ├── llm.py             # Gemini client: timeout + model fallback
+│   ├── llm.py             # Gemini client: text, structured output, embeddings
 │   ├── structured_demo.py # structured trip recommendation
 │   └── rag/
 │       ├── ingest.py      # trips → documents
-│       ├── retrieve.py    # keyword retrieval (IDF)
+│       ├── index.py       # documents → embeddings → Chroma
+│       ├── retrieve.py    # semantic retrieval + keyword baseline
 │       └── answer.py      # retrieved trips + question → grounded answer
 ├── tests/
 │   ├── test_ingest.py     # privacy filtering, missing data, age groups
-│   ├── test_retrieve.py   # IDF ranking, empty results, top-k
+│   ├── test_llm.py        # embeddings (fake Gemini client)
+│   ├── test_retrieve.py   # keyword baseline: IDF ranking, empty results, top-k
+│   ├── test_semantic_search.py  # Chroma index, distance cutoff, month filter
 │   └── test_answer.py     # prompt building, no-match guard (fake Gemini)
 ├── main.py                # CLI: ask travel questions in a loop
 ├── requirements.txt
@@ -87,26 +103,34 @@ traveljoy-ai/
 ```
 
 ## Setup
+Tested with Python 3.13. On Intel Macs, Python 3.14 doesn't work because a Chroma dependency (`onnxruntime`) has no build for it.
+
 ```bash
 git clone https://github.com/joystephan/traveljoy-ai.git
 cd traveljoy-ai
-python3 -m venv .venv
+python3.13 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-On Windows, use `python -m venv .venv` and `.venv\Scripts\activate` instead.
+On Windows, use `py -3.13 -m venv .venv` and `.venv\Scripts\activate` instead.
 
-All dependency versions are pinned in `requirements.txt`.
+All direct dependency versions are pinned in `requirements.txt`.
 
 Create a `.env` file in the project root (never committed):
 ```
 GEMINI_API_KEY=your_key_here
 GEMINI_MODEL=your_main_model
 GEMINI_FALLBACK_MODEL=your_fallback_model
+GEMINI_EMBEDDING_MODEL=gemini-embedding-001
 ```
 
 Get a free API key at [Google AI Studio](https://aistudio.google.com/).
+
+Build the vector index once before asking questions. It takes about a minute, because requests are spaced out to stay within the free tier:
+```bash
+python -m src.rag.index
+```
 
 ## Usage
 ```bash
@@ -115,7 +139,8 @@ python main.py --top-k 3                                                 # retri
 python main.py --help                                                    # list CLI options
 python -m src.structured_demo                                            # structured trip recommendation from Gemini
 python -m src.rag.ingest                                                 # load trips as RAG documents
-python -m src.rag.retrieve "hotel trip to London in May"                 # show the best-matching trips
+python -m src.rag.index                                                  # build or update the vector index
+python -m src.rag.retrieve "cheap beach holiday"                         # compare keyword and semantic search
 python -m src.rag.answer "Which London trip had the lowest total cost?"  # grounded answer from Gemini
 ```
 
@@ -142,7 +167,7 @@ ruff format --check main.py src tests   # verify formatting
 - [x] Keyword retrieval + grounded LLM answers
 - [x] CLI query interface
 - [x] Automated tests (pytest)
-- [ ] Embeddings + Chroma vector database
+- [x] Embeddings + Chroma vector database
 - [ ] LangGraph agent with tools + MCP
 - [ ] FastAPI + Docker deployment
 - [ ] Fine-tuning / multimodal
